@@ -58,19 +58,87 @@ int main() {
                 total_char_read += char_read_now;
              }
              close(pipe_fd[0]); //am terminat de citit n are rost sa las deschis
-             
-             char status_path[300];
-             snprintf(status_path, 300, "spool/status/%s.%d.status", entry_from_directory->d_name, getpid());
-             FILE* status_file = fopen(status_path, "w");
-             if(status_file != NULL) {
-               fprintf(status_file, "status: ACK\npid: %d\nppid: %d\n--request--\n%s\n", getpid(), getppid(), request_info);
-               fclose(status_file);
-             } else {
-               printf("Eroare la creearea file-ului de status! Current request: %s\n", entry_from_directory->d_name);
+
+             int request_info_len = strlen(request_info);
+             int current_step = 0;
+             char command_line[4096] = {0};
+             int req_info_index, cmd_line_index;
+             req_info_index = cmd_line_index = 0;
+
+             char tmp_status_path[300], final_status_path[300];
+             snprintf(final_status_path, 300, "spool/status/%s.%d.status", entry_from_directory->d_name, getpid());
+             snprintf(tmp_status_path, 300, "spool/status/%s.%d.status.tmp", entry_from_directory->d_name, getpid());
+           
+             while(req_info_index < request_info_len) {
+               if(request_info[req_info_index] == '\n') { //etc etc \n - am comanda de executat(fara \n)
+                 command_line[cmd_line_index] = '\0';
+                 current_step++;
+
+                 FILE* f_tmp = fopen(tmp_status_path, "w");
+                 if(f_tmp) {
+                   fprintf(f_tmp, "status: RUNNING \nstep: %d %s\npid: %d\nppid: %d\n--request--\n%s\n",current_step, command_line, getpid(), getppid(), request_info);
+                   fclose(f_tmp);
+                   rename(tmp_status_path, final_status_path);
+                 }
+
+                 pid_t pid_2;
+                 pid_2 = fork();
+                 if(pid_2 < 0) {
+                   printf("Eroare la fork in copil! Current request: %s\n", entry_from_directory->d_name);
+
+                   f_tmp = fopen(tmp_status_path, "w");
+                   if(f_tmp) {
+                     fprintf(f_tmp, "status: STOPPED\nstep: %d %s\npid: %d\nppid: %d\n--request--\n%s\n", current_step, command_line, getpid(), getppid(), request_info);
+                     fclose(f_tmp);
+                     rename(tmp_status_path, final_status_path);
+                   }
+                 }
+               
+                 if(pid_2 == 0) { //copilul copilului - aici execut linia din request
+                   //trebuie sa impart cuvintele ca sa trimit la execvp
+                   char* arguments[100];
+                   int i = 0;
+                   char *token = strtok(command_line, " \t\n");
+                   while(token != NULL && i < 100) {
+                     arguments[i] = token;
+                     i++;
+                     token = strtok(NULL, " \t\n");
+                   }
+                   arguments[i] = NULL;
+                 
+                   execvp(arguments[0], arguments);
+                   printf("Eroare la execvp! Current request: %s\n", entry_from_directory->d_name);
+                   exit(5);
+                 } else { //sunt in parinte
+                   int status_code;
+                   waitpid(pid_2, &status_code, 0);
+
+                   if(!WIFEXITED(status_code) || (WEXITSTATUS(status_code) != 0)) {
+                     f_tmp = fopen(tmp_status_path, "w");
+                     if(f_tmp) {
+                       fprintf(f_tmp, "status: ERROR\nstep: %d %s\npid: %d\nppid: %d\n--request--\n%s\n", current_step, command_line, getpid(), getppid(), request_info);
+                       fclose(f_tmp);
+                       rename(tmp_status_path, final_status_path);
+                     }
+                   } 
+                  
+                   req_info_index++;
+                   cmd_line_index = 0;
+                 }
+               } else { //n am \n, adaug la command line
+                 command_line[cmd_line_index] = request_info[req_info_index];
+                 cmd_line_index++;
+                 req_info_index++;
+               }
              }
 
-             close(pipe_fd[0]);
-             exit(0);
+             FILE* f_tmp = fopen(tmp_status_path, "w");
+             if(f_tmp) {
+               fprintf(f_tmp, "status: DONE\nstep: %d %s\npid: %d\nppid: %d\n--request--\n%s\n", current_step, command_line, getpid(), getppid(), request_info);
+               fclose(f_tmp);
+               rename(tmp_status_path, final_status_path);
+             }
+
            } else { //sunt in parinte - scriu info in pipe pt copil
              close(pipe_fd[0]); //el doar scrie, nu citeste
              
@@ -87,8 +155,7 @@ int main() {
              }
              close(pipe_fd[1]);
            }
-        }
-        else {
+        } else {
            printf("Eroare la rename pt %s\n", entry_from_directory->d_name);
         }
       }
