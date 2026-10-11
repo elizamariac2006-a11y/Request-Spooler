@@ -3,8 +3,11 @@
 #include<string.h>
 #include <dirent.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
 int main() {
+//  mkdir("spool/inbox", 0777);
+//  mkdir("spool/work", 0777);
 //  printf("Sanatate numai bile");
   while(1) {
     DIR *directory = opendir("./spool/inbox");
@@ -29,6 +32,61 @@ int main() {
         if(rename(initial_path, final_path) == 0) {
            printf("claimed %s\n", entry_from_directory->d_name);
            fflush(stdout);
+
+           int pipe_fd[2];
+           if(pipe(pipe_fd) < 0) {
+             printf("Eroare la creearea pipe ului! Current request: %s\n", entry_from_directory->d_name);
+             continue;
+           }
+           
+           pid_t pid = fork();
+           if(pid < 0) {
+             printf("Eroare la fork! Current request: %s\n", entry_from_directory->d_name);
+             close(pipe_fd[0]);
+             close(pipe_fd[1]);
+             continue;
+           }
+
+           if(pid == 0) { //sunt in copil, deci fac alea de  status
+             close(pipe_fd[1]); //doar citesc nu scriu - ce nu se fol trb sa inchid
+             
+             char request_info[4096] = {0};
+             ssize_t total_char_read = 0;
+             ssize_t char_read_now = 0;
+             while((char_read_now = read(pipe_fd[0], request_info + total_char_read, 
+                             sizeof(request_info) - total_char_read - 1)) > 0) {
+                total_char_read += char_read_now;
+             }
+             close(pipe_fd[0]); //am terminat de citit n are rost sa las deschis
+             
+             char status_path[300];
+             snprintf(status_path, 300, "spool/status/%s.%d.status", entry_from_directory->d_name, getpid());
+             FILE* status_file = fopen(status_path, "w");
+             if(status_file != NULL) {
+               fprintf(status_file, "status: ACK\npid: %d\nppid: %d\n--request--\n%s\n", getpid(), getppid(), request_info);
+               fclose(status_file);
+             } else {
+               printf("Eroare la creearea file-ului de status! Current request: %s\n", entry_from_directory->d_name);
+             }
+
+             close(pipe_fd[0]);
+             exit(0);
+           } else { //sunt in parinte - scriu info in pipe pt copil
+             close(pipe_fd[0]); //el doar scrie, nu citeste
+             
+             FILE* request_file = fopen(final_path, "r");
+             if(request_file != NULL) {
+               char buffer[4096];
+               ssize_t char_read;
+               while((char_read = fread(buffer, 1, sizeof(buffer), request_file)) > 0) {
+                 write(pipe_fd[1], buffer, char_read);
+               }
+               fclose(request_file);
+             } else {
+               printf("Eroare la citirea din file-ului de request! Current request: %s\n", entry_from_directory->d_name);
+             }
+             close(pipe_fd[1]);
+           }
         }
         else {
            printf("Eroare la rename pt %s\n", entry_from_directory->d_name);
@@ -37,6 +95,7 @@ int main() {
     }
     
     closedir(directory);
+    while (waitpid(-1, NULL, WNOHANG) > 0); //nu am copii
     sleep(1); //1000 milisecunde = 1 secunda
   }
   return 0;
