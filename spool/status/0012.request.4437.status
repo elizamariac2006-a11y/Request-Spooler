@@ -1,0 +1,8 @@
+status: ERROR
+step: 2 fail
+pid: 4437
+ppid: 4362
+--request--
+echo a
+fail
+echo b
