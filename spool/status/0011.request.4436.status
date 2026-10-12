@@ -1,9 +1,0 @@
-status: DONE
-step: 4 sleep 1
-pid: 4436
-ppid: 4362
---request--
-echo sanatate numai bile 
-sleep 2
-echo cf??
-sleep 1
