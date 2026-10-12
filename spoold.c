@@ -4,12 +4,61 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <sys/wait.h>
+#include <stdbool.h>
+#include <time.h>
+#include <signal.h>
+
+struct job {
+  pid_t pid;
+  char request_name[300];
+  time_t start_time;
+  int timeout;
+  int active;
+};
+
+struct job active_jobs[4096] = {0};
 
 int main() {
 //  mkdir("spool/inbox", 0777);
 //  mkdir("spool/work", 0777);
 //  printf("Sanatate numai bile");
   while(1) {
+    time_t current_time = time(NULL);
+    for(int i = 0; i < 4096; i++) {
+      if(active_jobs[i].active) {
+        int status;
+        pid_t res = waitpid(active_jobs[i].pid, &status, WNOHANG);
+        
+        if(res > 0) { 
+          if(WIFSIGNALED(status)) {
+            int sig = WTERMSIG(status);
+            char status_path[400]; 
+            snprintf(status_path, sizeof(status_path), "spool/status/%s.%d.sttaus", active_jobs[i].request_name, active_jobs[i].pid);
+            FILE *f = fopen(status_path, "w");
+            if(f) {
+              if(sig == SIGTERM || sig == SIGKILL) {
+                fprintf(f, "status: TIMEOUT\n");
+              } else {
+                fprintf(f, "status: ERROR\nsignal: %d\n", sig); 
+              }
+              
+              fclose(f);
+            }
+          }
+          
+          active_jobs[i].active = 0;
+        } else if(res == 0) {//returna 0 daca n a term
+          if((current_time - active_jobs[i].start_time) > active_jobs[i].timeout) {
+            kill(active_jobs[i].pid, SIGTERM);  //semnalez
+            
+            if((current_time - active_jobs[i].start_time) > active_jobs[i].timeout + 2) {
+              kill(active_jobs[i].pid, SIGKILL);
+            }
+          }
+        }
+      }
+    }
+
     DIR *directory = opendir("./spool/inbox");
     if(directory == NULL) {
         printf("Error ar opening the inbox directory");
@@ -33,6 +82,24 @@ int main() {
            printf("claimed %s\n", entry_from_directory->d_name);
            fflush(stdout);
 
+           //deci in check e timeout - setez sau pun o valoare default daca n am specficat
+           int request_timeout = 10;
+           FILE* request_check_t = fopen(final_path, "r");
+           if(request_check_t) {
+             char request_line[300];
+             while(fgets(request_line, 300, request_check_t)) {
+               if(strncmp(request_line, "timeout", 7) == 0) {
+                 int time = 0;
+                 if(sscanf(request_line, "timeout %d", &time) == 1) {
+                   //am ceva de genu timeout 5 sau timeout 15
+                   request_timeout = time;
+                 }
+               }
+             } 
+             
+             fclose(request_check_t);
+           }
+
            int pipe_fd[2];
            if(pipe(pipe_fd) < 0) {
              printf("Eroare la creearea pipe ului! Current request: %s\n", entry_from_directory->d_name);
@@ -53,6 +120,8 @@ int main() {
              char request_info[4096] = {0};
              ssize_t total_char_read = 0;
              ssize_t char_read_now = 0;
+             bool got_error = false;
+             
              while((char_read_now = read(pipe_fd[0], request_info + total_char_read, 
                              sizeof(request_info) - total_char_read - 1)) > 0) {
                 total_char_read += char_read_now;
@@ -69,9 +138,17 @@ int main() {
              snprintf(final_status_path, 300, "spool/status/%s.%d.status", entry_from_directory->d_name, getpid());
              snprintf(tmp_status_path, 300, "spool/status/%s.%d.status.tmp", entry_from_directory->d_name, getpid());
            
-             while(req_info_index < request_info_len) {
+             while(req_info_index < request_info_len && !got_error) {
                if(request_info[req_info_index] == '\n') { //etc etc \n - am comanda de executat(fara \n)
                  command_line[cmd_line_index] = '\0';
+                 
+                 if(strncmp(command_line, "timeout", 7) == 0) {
+                   //nu procesez liniile de genul timeout x
+                   req_info_index++;
+                   cmd_line_index = 0;
+                   continue;
+                 }
+                 
                  current_step++;
 
                  FILE* f_tmp = fopen(tmp_status_path, "w");
@@ -119,6 +196,7 @@ int main() {
                        fprintf(f_tmp, "status: ERROR\nstep: %d %s\npid: %d\nppid: %d\n--request--\n%s\n", current_step, command_line, getpid(), getppid(), request_info);
                        fclose(f_tmp);
                        rename(tmp_status_path, final_status_path);
+                       got_error = true;
                      }
                    } 
                   
@@ -134,7 +212,11 @@ int main() {
 
              FILE* f_tmp = fopen(tmp_status_path, "w");
              if(f_tmp) {
-               fprintf(f_tmp, "status: DONE\nstep: %d %s\npid: %d\nppid: %d\n--request--\n%s\n", current_step, command_line, getpid(), getppid(), request_info);
+               if(got_error) {
+                 fprintf(f_tmp, "status: ERROR\nstep: %d %s\npid: %d\nppid: %d\n--request--\n%s\n", current_step, command_line, getpid(), getppid(), request_info);
+               } else {
+                 fprintf(f_tmp, "status: DONE\nstep: %d %s\npid: %d\nppid: %d\n--request--\n%s\n", current_step, command_line, getpid(), getppid(), request_info);
+               }
                fclose(f_tmp);
                rename(tmp_status_path, final_status_path);
              }
@@ -154,6 +236,16 @@ int main() {
                printf("Eroare la citirea din file-ului de request! Current request: %s\n", entry_from_directory->d_name);
              }
              close(pipe_fd[1]);
+
+             for(int j = 0; j < 4096; j++) { 
+               if(!active_jobs[j].active) {
+                 active_jobs[j].pid = pid;
+                 strcpy(active_jobs[j].request_name, entry_from_directory->d_name);
+                 active_jobs[j].timeout = request_timeout;
+                 active_jobs[j].active = 1; 
+                 break;
+               }
+             }
            }
         } else {
            printf("Eroare la rename pt %s\n", entry_from_directory->d_name);
