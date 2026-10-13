@@ -14,6 +14,7 @@ struct job {
   time_t start_time;
   int timeout;
   int active;
+  
 };
 
 struct job active_jobs[4096] = {0};
@@ -33,13 +34,25 @@ int main() {
           if(WIFSIGNALED(status)) {
             int sig = WTERMSIG(status);
             char status_path[400]; 
-            snprintf(status_path, sizeof(status_path), "spool/status/%s.%d.sttaus", active_jobs[i].request_name, active_jobs[i].pid);
+            snprintf(status_path, sizeof(status_path), "spool/status/%s.%d.staus", active_jobs[i].request_name, active_jobs[i].pid);
+
+            char request_content[4096] = {0};
+            char work_file_path[512];
+            snprintf(work_file_path, sizeof(work_file_path), "spool/work/%s", active_jobs[i].request_name);
+
+            FILE* work_f = fopen(work_file_path, "r");
+            if(work_f) {
+              ssize_t bytes_read = fread(request_content, 1, sizeof(request_content) - 1, work_f);
+              request_content[bytes_read] = '\0';
+              fclose(work_f);
+            }  
+            
             FILE *f = fopen(status_path, "w");
             if(f) {
               if(sig == SIGTERM || sig == SIGKILL) {
-                fprintf(f, "status: TIMEOUT\n");
+                fprintf(f, "status: TIMEOUT\npid: %d\nppid: %d\n--request--\n%s\n", active_jobs[i].pid, getpid(), request_content);
               } else {
-                fprintf(f, "status: ERROR\nsignal: %d\n", sig); 
+                fprintf(f, "status: ERROR signal%d\npid: %d\nppid: %d\n--request--\n%s\n", sig, active_jobs[i].pid, getpid(), request_content); 
               }
               
               fclose(f);
