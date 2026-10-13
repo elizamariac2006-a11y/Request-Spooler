@@ -1,0 +1,8 @@
+status: TIMEOUT
+pid: 4336
+ppid: 4329
+--request--
+timeout 3
+echo buna
+sleep 10
+echo ziua
