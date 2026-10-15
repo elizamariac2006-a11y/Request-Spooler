@@ -19,8 +19,18 @@ struct job {
   int active;
   
 };
-
 struct job active_jobs[4096] = {0};
+volatile sig_atomic_t drain_state = 0; //0, 1, 2
+
+void handle_signal(int sig) {
+  if(sig == SIGINT || sig == SIGTERM) {
+    if(drain_state == 0) {
+      drain_state = 1;
+    } else if(drain_state == 1) {
+      drain_state = 2;
+    }
+  }
+}
 
 int main() {
 //  mkdir("spool/inbox", 0777);
@@ -28,6 +38,8 @@ int main() {
 //  printf("Sanatate numai bile");
 
   mkfifo("spool/control.fifo", 0666);
+  signal(SIGINT, handle_signal);
+  signal(SIGTERM, handle_signal);
   
   int maximum_children = 1;
 
@@ -101,6 +113,7 @@ int main() {
         }
       }
     }
+
     DIR *directory = opendir("./spool/inbox");
     if(directory == NULL) {
         printf("Error ar opening the inbox directory");
@@ -109,25 +122,28 @@ int main() {
     }
 
     struct dirent* entry_from_directory;
-    while( (entry_from_directory = readdir(directory)) != NULL) {
-      if(strcmp(entry_from_directory->d_name, ".") == 0 || strcmp(entry_from_directory->d_name, "..") == 0) {
-        continue;
-      }
+    
+    if(drain_state == 0) {
+      while( (entry_from_directory = readdir(directory)) != NULL) {
+        if(strcmp(entry_from_directory->d_name, ".") == 0 || strcmp(entry_from_directory->d_name, "..") == 0) {
+          continue;
+        }
       
-      char *last_characters = strrchr(entry_from_directory->d_name, '.');
-      if(last_characters != NULL && (strcmp(last_characters, ".request") == 0)) {
-        char initial_path[270];
-        char final_path[270];
-        snprintf(initial_path, 270, "./spool/inbox/%s", entry_from_directory->d_name);
-        snprintf(final_path, 270, "./spool/work/%s", entry_from_directory->d_name);
+        char *last_characters = strrchr(entry_from_directory->d_name, '.');
+        if(last_characters != NULL && (strcmp(last_characters, ".request") == 0)) {
+          char initial_path[270];
+          char final_path[270];
+          snprintf(initial_path, 270, "./spool/inbox/%s", entry_from_directory->d_name);
+          snprintf(final_path, 270, "./spool/work/%s", entry_from_directory->d_name);
          
-        if(rename(initial_path, final_path) == 0) {
-           printf("claimed %s\n", entry_from_directory->d_name);
-           fflush(stdout);
+          if(rename(initial_path, final_path) == 0) {
+            printf("claimed %s\n", entry_from_directory->d_name);
+            fflush(stdout);
+          }
         }
       }
+      closedir(directory);
     }
-    closedir(directory);
 
     DIR* work_dir = opendir("./spool/work");
     if(work_dir == NULL) {
@@ -357,6 +373,38 @@ int main() {
        } 
      }
     closedir(work_dir);
+
+    if(drain_state > 0) {
+      //deci la 1 e primul ctrlc si dau mesajul ala si las sa se termine copii
+      //la 2 opresc tot
+      int active_children_count = 0;
+
+      for(int j = 0; j < 4096; j++) {
+        if(active_jobs[j].active) {
+          active_children_count++;
+        }
+      }
+
+      if(drain_state == 1) {
+        printf("draining %d running, so no new request accepted!\n", active_children_count);
+        fflush(stdout);
+      } else if(drain_state == 2) {
+        printf("aborting all requests\n");
+        fflush(stdout);
+        
+        for(int j = 0; j < 4096; j++) {
+          if(active_jobs[j].active) {
+            kill(active_jobs[j].pid, SIGTERM);
+          }
+        }
+
+        active_children_count = 0;
+      }
+
+      if(active_children_count == 0) { //deci ies cand am astia 0
+        break;
+      }
+    }
        
     sleep(1);
   }
